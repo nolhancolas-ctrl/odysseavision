@@ -44,6 +44,12 @@ export const adminPrimaryNavigation: AdminNavItem[] = [
     description: "Create, preview and send campaigns",
 },
   {
+    href: "/admin/watermark",
+    label: "Add watermark",
+    icon: "◉",
+    description: "Batch watermark, resize and export photos",
+  },
+  {
     href: "/admin/albums",
     label: "Client albums",
     icon: "▱",
