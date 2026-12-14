@@ -13,17 +13,23 @@ export type WatermarkOutputFormat = "original" | "jpeg" | "png" | "webp";
 
 export type WatermarkCompression = "maximum" | "light" | "balanced";
 
-export type WatermarkStudioSettings = {
+export type WatermarkAppearance = {
   position: WatermarkPosition;
   watermarkSize: number;
   opacity: number;
   margin: number;
+  tone: "white" | "original";
+};
+
+export type WatermarkExportSettings = {
   resizeEnabled: boolean;
   maxLongEdge: number;
   compression: WatermarkCompression;
   outputFormat: WatermarkOutputFormat;
   preserveMetadata: boolean;
 };
+
+export type WatermarkStudioSettings = WatermarkAppearance & WatermarkExportSettings;
 
 export type DecodedImage = {
   source: CanvasImageSource;
@@ -538,7 +544,7 @@ function calculateOutputSize(
   };
 }
 
-function calculateWatermarkPosition(
+export function calculateWatermarkPosition(
   canvasWidth: number,
   canvasHeight: number,
   watermarkWidth: number,
@@ -564,6 +570,54 @@ function calculateWatermarkPosition(
   if (vertical === "bottom") y = canvasHeight - watermarkHeight - margin;
 
   return { x, y };
+}
+
+// Preview and download share this renderer, including margins, size and color.
+export function drawWatermarkedImage(
+  canvas: HTMLCanvasElement,
+  image: DecodedImage,
+  watermark: DecodedImage,
+  appearance: WatermarkAppearance,
+  size: { width: number; height: number },
+) {
+  canvas.width = size.width;
+  canvas.height = size.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Canvas is unavailable in this browser.");
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(image.source, 0, 0, canvas.width, canvas.height);
+
+  const shortEdge = Math.min(canvas.width, canvas.height);
+  const longEdge = shortEdge * (appearance.watermarkSize / 100);
+  const scale = longEdge / Math.max(watermark.width, watermark.height);
+  const width = Math.max(1, watermark.width * scale);
+  const height = Math.max(1, watermark.height * scale);
+  const point = calculateWatermarkPosition(
+    canvas.width, canvas.height, width, height,
+    shortEdge * (appearance.margin / 100), appearance.position,
+  );
+
+  const stamp = document.createElement("canvas");
+  stamp.width = Math.max(1, Math.round(width));
+  stamp.height = Math.max(1, Math.round(height));
+  const stampContext = stamp.getContext("2d");
+  if (!stampContext) throw new Error("Canvas is unavailable in this browser.");
+  stampContext.drawImage(watermark.source, 0, 0, stamp.width, stamp.height);
+  if (appearance.tone === "white") {
+    stampContext.globalCompositeOperation = "source-in";
+    stampContext.fillStyle = "#ffffff";
+    stampContext.fillRect(0, 0, stamp.width, stamp.height);
+  }
+  context.save();
+  context.globalAlpha = appearance.opacity / 100;
+  context.shadowColor = "rgba(0,0,0,0.45)";
+  context.shadowOffsetY = longEdge * (3 / 76);
+  context.shadowBlur = longEdge * (10 / 76);
+  context.drawImage(stamp, point.x, point.y, width, height);
+  context.restore();
+  stamp.width = 0;
+  stamp.height = 0;
 }
 
 function canvasToBlob(
@@ -637,46 +691,11 @@ export async function processWatermarkFile(
   settings: WatermarkStudioSettings,
 ): Promise<ProcessedWatermarkFile> {
   const decoded = await decodeLocalImage(file);
+  const canvas = document.createElement("canvas");
 
   try {
     const outputSize = calculateOutputSize(decoded.width, decoded.height, settings);
-    const canvas = document.createElement("canvas");
-    canvas.width = outputSize.width;
-    canvas.height = outputSize.height;
-    const context = canvas.getContext("2d", { alpha: true });
-
-    if (!context) throw new Error("Canvas is unavailable in this browser.");
-
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = "high";
-    context.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
-
-    const watermarkLongEdge = Math.min(canvas.width, canvas.height) *
-      (settings.watermarkSize / 100);
-    const watermarkScale = watermarkLongEdge /
-      Math.max(watermark.width, watermark.height);
-    const watermarkWidth = Math.max(1, watermark.width * watermarkScale);
-    const watermarkHeight = Math.max(1, watermark.height * watermarkScale);
-    const margin = Math.min(canvas.width, canvas.height) * (settings.margin / 100);
-    const point = calculateWatermarkPosition(
-      canvas.width,
-      canvas.height,
-      watermarkWidth,
-      watermarkHeight,
-      margin,
-      settings.position,
-    );
-
-    context.save();
-    context.globalAlpha = settings.opacity / 100;
-    context.drawImage(
-      watermark.source,
-      point.x,
-      point.y,
-      watermarkWidth,
-      watermarkHeight,
-    );
-    context.restore();
+    drawWatermarkedImage(canvas, decoded, watermark, settings, outputSize);
 
     const mimeType = resolveOutputMime(file, settings.outputFormat);
     const quality = COMPRESSION_QUALITY[settings.compression];
@@ -717,6 +736,8 @@ export async function processWatermarkFile(
       mimeType,
     };
   } finally {
+    canvas.width = 0;
+    canvas.height = 0;
     decoded.close();
   }
 }
@@ -788,13 +809,29 @@ function createZipCentralHeader(
 export async function buildWatermarkZip(
   files: Array<{ blob: Blob; filename: string }>,
 ) {
+  // This lightweight writer uses classic ZIP headers, not ZIP64.
+  const estimatedSize = files.reduce((total, file) =>
+    total + file.blob.size + textEncoder.encode(file.filename).length * 2 + 120, 22);
+  if (files.length > 65535 || estimatedSize >= 0xffffffff) {
+    throw new Error("This ZIP would exceed 4 GB. Download individual photos or export a smaller batch.");
+  }
   const localParts: BlobPart[] = [];
   const centralParts: Uint8Array[] = [];
+  const usedNames = new Set<string>();
   let localOffset = 0;
 
   for (const file of files) {
     const data = new Uint8Array(await file.blob.arrayBuffer());
-    const filename = textEncoder.encode(file.filename);
+    let uniqueName = file.filename;
+    let suffix = 2;
+    while (usedNames.has(uniqueName.toLowerCase())) {
+      const dot = file.filename.lastIndexOf(".");
+      uniqueName = dot > 0
+        ? `${file.filename.slice(0, dot)} (${suffix++})${file.filename.slice(dot)}`
+        : `${file.filename} (${suffix++})`;
+    }
+    usedNames.add(uniqueName.toLowerCase());
+    const filename = textEncoder.encode(uniqueName);
     const checksum = crc32(data);
     const local = createZipLocalHeader(
       filename,

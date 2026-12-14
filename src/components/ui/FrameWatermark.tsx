@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { PHOTO_WATERMARK_CONFIG } from "@/lib/watermark";
 
 type WatermarkOwner = "default" | "andrew" | "morgane";
 
@@ -19,12 +20,7 @@ const FALLBACK_WATERMARK_SETTINGS: WatermarkSettings = {
 };
 
 const WATERMARK_CONFIG = {
-  photo: {
-    ratio: 0.14,
-    minSize: 24,
-    maxSize: 76,
-    opacity: 0.62,
-  },
+  photo: PHOTO_WATERMARK_CONFIG,
   background: {
     ratio: 0.07,
     minSize: 42,

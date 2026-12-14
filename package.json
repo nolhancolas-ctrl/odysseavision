@@ -44,6 +44,8 @@
   "description": "Andrew and Morgan presents",
   "main": "index.js",
   "scripts": {
+    "check:watermark": "tsx scripts/check-watermark-state.ts",
+    "test:watermark:browser": "node scripts/check-watermark-browser.mjs",
     "test": "echo \"Error: no test specified\" && exit 1",
     "check:story-media": "node scripts/check-story-media.mjs",
     "test:story-media": "node scripts/serve-story-media-check.mjs",
